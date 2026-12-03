@@ -45,11 +45,6 @@ public struct AppPaths: Sendable, Equatable {
     /// 前回起動した子プロセスの PID。異常終了後の残留プロセス掃除に使う。
     public var childPIDFile: URL { root.appendingPathComponent("children.pid") }
 
-    /// Old Docker-based runtime directory, used only for migrating settings.
-    public var legacyEnvironmentFile: URL {
-        root.appendingPathComponent("backend/.env")
-    }
-
     public func createDirectories() throws {
         let fileManager = FileManager.default
         for directory in [root, binDirectory, logsDirectory] {

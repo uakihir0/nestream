@@ -33,15 +33,6 @@ private struct NoticeList: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        if model.showsLegacyNotice {
-            Banner(
-                kind: .info,
-                title: "Docker 版の設定を引き継ぎました",
-                message: "以前のコンテナが残っている場合は docker compose -p nestream down で停止してください。"
-            ) {
-                Button("閉じる") { model.dismissLegacyNotice() }
-            }
-        }
         if !model.go2rtcAvailable {
             Banner(kind: .warning, title: "go2rtc が見つかりません", message: "scripts/build-macos-app.sh で作成したアプリから起動してください。")
         }

@@ -247,7 +247,7 @@ public actor Supervisor {
         if go2rtc?.isRunning == true { return }
         if go2rtc == nil, await Self.go2rtcResponds() {
             throw NestreamError(
-                "ポート \(Go2RTC.apiPort) を別のプロセスが使っています。以前の Docker 版 (docker compose) が動いていれば停止してください。"
+                "ポート \(Go2RTC.apiPort) を別のプロセスが使っています。そのプロセスを停止してください。"
             )
         }
         updateStatus(.waitingCamera, "go2rtc を起動しています")

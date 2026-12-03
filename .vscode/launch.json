@@ -13,12 +13,34 @@
     {
       "type": "swift",
       "request": "launch",
-      "args": ["run"],
+      "args": [
+        "run"
+      ],
       "cwd": "${workspaceFolder:nestream}",
       "name": "Debug nestream-agent",
       "target": "nestream-agent",
       "configuration": "debug",
       "preLaunchTask": "swift: Build Debug nestream-agent"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:nestream}",
+      "name": "Release Nestream",
+      "target": "Nestream",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release Nestream"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:nestream}",
+      "name": "Release nestream-agent",
+      "target": "nestream-agent",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release nestream-agent"
     }
   ]
 }

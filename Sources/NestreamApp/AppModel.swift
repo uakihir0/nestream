@@ -22,7 +22,6 @@ final class AppModel: ObservableObject {
     /// 直近 15 分のエラー行数（サイドバーのログに表示）。
     @Published private(set) var recentErrorCount: Int?
     private var lastErrorScan = Date.distantPast
-    @Published var showsLegacyNotice = false
 
     let paths = AppPaths.standard
     private let launchAgent: LaunchAgent
@@ -98,8 +97,6 @@ final class AppModel: ObservableObject {
         } catch {
             alertMessage = "設定を読み込めませんでした: \(error.localizedDescription)"
         }
-        showsLegacyNotice = FileManager.default.fileExists(atPath: paths.legacyEnvironmentFile.path)
-            && !UserDefaults.standard.bool(forKey: "legacyNoticeDismissed")
         installAgentBinaries()
         await refresh()
         refreshTask = Task { [weak self] in
@@ -251,11 +248,6 @@ final class AppModel: ObservableObject {
 
     func cancelAuthorization() {
         authorizationTask?.cancel()
-    }
-
-    func dismissLegacyNotice() {
-        UserDefaults.standard.set(true, forKey: "legacyNoticeDismissed")
-        showsLegacyNotice = false
     }
 
     // MARK: - Shortcuts

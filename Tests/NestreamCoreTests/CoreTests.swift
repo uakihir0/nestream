@@ -82,25 +82,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(NestreamConfig.self, from: data), config)
     }
 
-    func testMigratesLegacyEnvironmentFile() throws {
-        let env = DotEnv.parse("""
-            # comment
-            NEST_CLIENT_ID="nest id"
-            YOUTUBE_REFRESH_TOKEN=1//token
-            YOUTUBE_PRIVACY_STATUS="private"
-            YOUTUBE_DESCRIPTION="a\\nb \\"q\\" \\$5"
-            VIDEO_MODE=transcode
-            YOUTUBE_USE_RTMPS=false
-            """)
-        let config = NestreamConfig(environment: env)
-        XCTAssertEqual(config.nest.clientID, "nest id")
-        XCTAssertEqual(config.youtube.refreshToken, "1//token")
-        XCTAssertEqual(config.youtube.privacy, .private)
-        XCTAssertEqual(config.youtube.description, "a\nb \"q\" $5")
-        XCTAssertEqual(config.video.mode, .transcode)
-        XCTAssertFalse(config.advanced.useRTMPS)
-    }
-
     func testProblems() {
         var config = NestreamConfig()
         XCTAssertTrue(config.problems().first?.hasPrefix("未入力") == true)
@@ -114,13 +95,14 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.problems().count, 2)
     }
 
-    func testStoreLoadsLegacyEnvAndWritesPrivateJSON() throws {
+    func testStoreRoundTripsAndWritesPrivateJSON() throws {
         let paths = AppPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: paths.root) }
-        try FileManager.default.createDirectory(
-            at: paths.legacyEnvironmentFile.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        try "NEST_DEVICE_ID=device\n".write(to: paths.legacyEnvironmentFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try ConfigStore.load(paths: paths), NestreamConfig())
+
+        var config = NestreamConfig()
+        config.nest.deviceID = "device"
+        try ConfigStore.save(config, paths: paths)
 
         XCTAssertEqual(try ConfigStore.load(paths: paths).nest.deviceID, "device")
         let attributes = try FileManager.default.attributesOfItem(atPath: paths.configFile.path)
