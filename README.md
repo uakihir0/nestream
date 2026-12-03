@@ -1,11 +1,13 @@
 # Nestream
 
-Nest Cam の映像を YouTube Live へ常時配信し、毎日 `02:00`、`10:00`、`18:00`（JST）に
-配信枠を切り替えて、枠ごとに個別のアーカイブを残す macOS アプリです。
+English | [日本語](README.ja.md)
 
-Docker は使いません。配信処理は launchd に登録された常駐エージェントとして Mac 上で
-直接動くため、アプリを閉じても配信は続き、クラッシュ時やログイン時は launchd が自動で
-再起動します。
+A macOS app that streams a Nest Cam to YouTube Live around the clock, switching to a new
+broadcast every day at `02:00`, `10:00`, and `18:00` (JST) so that each slot is kept as a
+separate archive.
+
+Streaming runs directly on the Mac as a resident agent registered with launchd, so it keeps
+going after you close the app, and launchd restarts it automatically after a crash or at login.
 
 ```text
 Nest Cam ──WebRTC──> go2rtc ──RTSP(127.0.0.1)──> FFmpeg ──RTMPS──> YouTube Live
@@ -14,137 +16,131 @@ Nest Cam ──WebRTC──> go2rtc ──RTSP(127.0.0.1)──> FFmpeg ──RT
                                    │
                          status.json / agent.log
                                    │
-                           Nestream.app（設定・状態表示）
+                           Nestream.app (settings & status)
 ```
 
-## 必要なもの
+## Requirements
 
-- macOS 26 以降（UI に Liquid Glass を使用）
-- FFmpeg（`brew install ffmpeg`）
-- 電源に接続した、Device Access に対応した Nest Cam
-- Google Device Access のプロジェクトと Nest の OAuth 情報
-- ライブ配信を有効にした YouTube チャンネル
-- YouTube Data API v3 を有効にした Google Cloud プロジェクトと、
-  種類「デスクトップアプリ」の OAuth クライアント
+- macOS 26 or later (the UI uses Liquid Glass)
+- FFmpeg (`brew install ffmpeg`)
+- A Nest Cam that supports Device Access, connected to power
+- A Google Device Access project and Nest OAuth credentials
+- A YouTube channel with live streaming enabled
+- A Google Cloud project with the YouTube Data API v3 enabled, and an OAuth client of type
+  "Desktop app"
 
-go2rtc はアプリに同梱されます（ビルド時にバージョンを固定して取得し、SHA256 を検証します）。
+go2rtc is bundled with the app (a pinned version is downloaded at build time and its SHA256
+is verified).
 
-## アプリの作成と初期設定
+## Building and initial setup
 
 ```bash
 sh scripts/build-macos-app.sh
 ```
 
-`dist/Nestream.app` が作成されます。起動したら次の順で設定します。
+This creates `dist/Nestream.app`. After launching it, set it up in this order (the UI is in
+Japanese; labels are shown in parentheses):
 
-1. 「設定」で Nest の 5 項目と YouTube の Client ID / Client Secret を入力して保存する
-2. 「Google で認証」を押し、ブラウザで YouTube チャンネルへのアクセスを許可する
-3. 「運用」で「開始」を押す
+1. In **Settings** (設定), enter the five Nest fields and the YouTube Client ID / Client Secret, then save
+2. Click **Sign in with Google** (Google で認証) and allow access to your YouTube channel in the browser
+3. In **Operation** (運用), click **Start** (開始)
 
-Google Cloud の OAuth 同意画面がテスト中の場合は、配信に使う Google アカウントを
-テストユーザーに追加してください。
+If the OAuth consent screen in Google Cloud is in testing mode, add the Google account used
+for streaming as a test user.
 
-メニューバーのアイコンからも状態の確認と開始・停止ができます。
+You can also check the status and start/stop streaming from the menu bar icon.
 
-## 動作のしくみ
+## How it works
 
-### 常駐エージェント
+### Resident agent
 
-「開始」を押すと、アプリは `nestream-agent` と `go2rtc` を
-`~/Library/Application Support/Nestream/bin/` にコピーし、
-`~/Library/LaunchAgents/local.nestream.agent.plist` を登録します。
+When you click **Start**, the app copies `nestream-agent` and `go2rtc` to
+`~/Library/Application Support/Nestream/bin/` and registers
+`~/Library/LaunchAgents/local.nestream.agent.plist`.
 
-- `KeepAlive` により、エージェントが落ちても launchd が再起動する
-- `RunAtLoad` により、Mac にログインすると自動で配信を再開する
-  （無人運用する場合は自動ログインを有効にしてください）
-- 配信中は Mac のアイドルスリープを抑止する（設定の「詳細」でオフにできます）
-- 「停止」で登録を解除する。エージェントは現在の配信枠を確定してから終了する
+- With `KeepAlive`, launchd restarts the agent if it exits
+- With `RunAtLoad`, streaming resumes automatically when you log in to the Mac
+  (enable automatic login for unattended operation)
+- Idle sleep is prevented while streaming (can be turned off under **Advanced** (詳細) in Settings)
+- **Stop** (停止) unregisters the agent. The agent finalizes the current broadcast before exiting
 
-エージェントは go2rtc と FFmpeg を子プロセスとして監視し、終了したら自動で再起動します。
-YouTube API のエラーが続く場合は、再試行の間隔を最大 2 分まで延ばします。
+The agent supervises go2rtc and FFmpeg as child processes and restarts them when they exit.
+If YouTube API errors persist, the retry interval backs off up to 2 minutes.
 
-### アーカイブの切り替え
+### Archive rotation
 
-切替時刻には次の順で処理します。
+At each switch time, the agent does the following:
 
 ```text
-現在の Broadcast を complete
-  -> FFmpeg を停止
-  -> 次の Broadcast を作成して再利用ストリームに bind
-  -> FFmpeg を再接続
-  -> YouTube の ingest が active になったら live へ transition
+complete the current Broadcast
+  -> stop FFmpeg
+  -> create the next Broadcast and bind it to the reusable stream
+  -> reconnect FFmpeg
+  -> transition to live once YouTube ingest becomes active
 ```
 
-RTMP を切断するだけでなく API で `complete` へ遷移させるため、8 時間ごとの枠が別々の
-アーカイブとして残ります。途中で停止した場合も、その時点で配信枠を確定します。
-再起動したときは保存した状態を確認し、同じ枠なら配信を継続し、前の枠のものなら確定して
-から現在の枠を始めます。
+Because broadcasts are moved to `complete` through the API rather than just dropping the RTMP
+connection, each 8-hour slot is kept as a separate archive. If streaming is stopped midway, the
+current broadcast is finalized at that point. On restart, the agent checks the saved state: if
+it belongs to the same slot, streaming continues; if it belongs to a previous slot, it is
+finalized and the current slot is started.
 
-### 映像モード
+### Video modes
 
-- そのまま送信（`copy`）: Nest の H.264 をそのまま送り、音声だけ AAC に変換します。低負荷です。
-- 再エンコード（`transcode`）: H.264 を再エンコードし、キーフレーム間隔を 2 秒にそろえます。
+- Pass-through (`copy`): sends Nest's H.264 as-is and converts only the audio to AAC. Low CPU usage.
+- Re-encode (`transcode`): re-encodes H.264 with a fixed 2-second keyframe interval.
 
-まずは「そのまま送信」を使い、YouTube Studio でキーフレーム間隔の警告が続く場合だけ
-再エンコードに切り替えてください。
+Start with pass-through, and switch to re-encode only if YouTube Studio keeps warning about the
+keyframe interval.
 
-### ネットワーク
+### Network
 
-go2rtc の API（`1984`）と RTSP（`8554`）は `127.0.0.1` だけで待ち受けます。Nest との
-接続は外向きの WebRTC なので、受信用のポートは開きません。go2rtc の設定ファイルには
-環境変数のプレースホルダーだけを書き、秘密情報は go2rtc の起動時に環境変数で渡します。
+The go2rtc API (`1984`) and RTSP (`8554`) listen on `127.0.0.1` only. The connection to Nest is
+outbound WebRTC, so no inbound ports are opened. The go2rtc config file contains only
+environment variable placeholders; secrets are passed as environment variables when go2rtc
+starts.
 
-## ファイルの場所
+## File locations
 
-| パス | 内容 |
+| Path | Contents |
 | --- | --- |
-| `~/Library/Application Support/Nestream/config.json` | 設定（秘密情報を含むため `0600`） |
-| `~/Library/Application Support/Nestream/state.json` | 再利用ストリームと配信中の枠（ストリームキーを含むため `0600`） |
-| `~/Library/Application Support/Nestream/status.json` | エージェントの現在の状態（アプリが表示に使う） |
-| `~/Library/Logs/Nestream/agent.log` | エージェント・go2rtc・FFmpeg のログ（5 MB ごとにローテーション） |
+| `~/Library/Application Support/Nestream/config.json` | Settings (`0600`, contains secrets) |
+| `~/Library/Application Support/Nestream/state.json` | Reusable stream and current broadcast (`0600`, contains the stream key) |
+| `~/Library/Application Support/Nestream/status.json` | Current agent status (used by the app for display) |
+| `~/Library/Logs/Nestream/agent.log` | Agent, go2rtc, and FFmpeg logs (rotated every 5 MB) |
 
-## ターミナルから使う
+## Using it from the terminal
 
-アプリを使わずに `nestream-agent` だけで運用することもできます。`config.json` を用意してから
-実行してください（項目はアプリが保存するものと同じです）。
+You can also run `nestream-agent` on its own without the app. Prepare `config.json` first
+(the fields are the same as those the app saves).
 
 ```bash
 swift build -c release
-export NESTREAM_GO2RTC="$(sh scripts/fetch-go2rtc.sh)"   # vendor/go2rtc/ に取得
-.build/release/nestream-agent check        # 設定と FFmpeg / go2rtc を確認
-.build/release/nestream-agent authorize    # ブラウザで YouTube を認証して保存
-.build/release/nestream-agent start        # launchd に登録して配信開始
+export NESTREAM_GO2RTC="$(sh scripts/fetch-go2rtc.sh)"   # downloads into vendor/go2rtc/
+.build/release/nestream-agent check        # verify settings and FFmpeg / go2rtc
+.build/release/nestream-agent authorize    # authorize YouTube in the browser and save
+.build/release/nestream-agent start        # register with launchd and start streaming
 .build/release/nestream-agent status
 .build/release/nestream-agent stop
 ```
 
-`NESTREAM_HOME` を指定すると、`~/Library/Application Support/Nestream` の代わりに
-そのディレクトリを使います（開発・検証用）。
+Setting `NESTREAM_HOME` makes it use that directory instead of
+`~/Library/Application Support/Nestream` (for development and testing).
 
-## Docker 版からの移行
-
-初回起動時に、以前の `~/Library/Application Support/Nestream/backend/.env` から設定を
-自動で読み込みます。YouTube の再利用ストリームは新しく作成されます。
-
-以前のコンテナが残っている場合は、二重配信にならないよう停止・削除してください。
-
-```bash
-docker compose -p nestream down --volumes
-```
-
-## 開発
+## Development
 
 ```bash
 swift test
-sh scripts/fetch-go2rtc.sh                       # 開発中は vendor/go2rtc を使用
-swift build && .build/debug/Nestream             # エージェントも同時にビルドされる
+sh scripts/fetch-go2rtc.sh                       # vendor/go2rtc is used during development
+swift build && .build/debug/Nestream             # the agent is built at the same time
 ```
 
-| ターゲット | 役割 |
+| Target | Role |
 | --- | --- |
-| `NestreamCore` | 設定、スケジュール、YouTube API / OAuth、監督処理、launchd 制御 |
-| `NestreamAgent` | `nestream-agent` コマンド |
-| `NestreamApp` | SwiftUI アプリ |
+| `NestreamCore` | Settings, scheduling, YouTube API / OAuth, supervision, launchd control |
+| `NestreamAgent` | The `nestream-agent` command |
+| `NestreamApp` | SwiftUI app |
 
-アプリアイコンは `Resources/AppIcon.icon`（Icon Composer 形式）です。Xcode 付属の Icon Composer で開いて編集でき、ビルド時に actool でコンパイルされます。
-go2rtc のバージョンを上げるときは `scripts/fetch-go2rtc.sh` の `VERSION` と SHA256 を更新します。
+The app icon is `Resources/AppIcon.icon` (Icon Composer format). You can edit it with Icon
+Composer, which ships with Xcode; it is compiled with actool at build time.
+To update go2rtc, change `VERSION` and the SHA256 in `scripts/fetch-go2rtc.sh`.
