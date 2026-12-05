@@ -33,6 +33,11 @@ final class ChildProcess: @unchecked Sendable {
     var isRunning: Bool { process.isRunning }
     var exitCode: Int32? { process.isRunning ? nil : process.terminationStatus }
 
+    /// Sends SIGTERM without waiting for the process to exit.
+    func terminate() {
+        if process.isRunning { process.terminate() }
+    }
+
     /// Sends SIGTERM, then SIGKILL if the process does not exit within `timeout`.
     func stop(timeout: Duration = .seconds(10)) async {
         guard process.isRunning else { return }

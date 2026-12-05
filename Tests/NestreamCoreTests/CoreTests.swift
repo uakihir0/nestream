@@ -110,12 +110,80 @@ final class ConfigTests: XCTestCase {
     }
 }
 
+final class CameraTests: XCTestCase {
+    private let low = FrameSize(width: 640, height: 360)
+    private let full = FrameSize(width: 1920, height: 1080)
+
+    func testWarmUpWaitsForResolutionIncrease() {
+        XCTAssertFalse(CameraWarmUp.isReady(first: nil, current: low, best: nil))
+        XCTAssertFalse(CameraWarmUp.isReady(first: low, current: low, best: nil))
+        XCTAssertTrue(CameraWarmUp.isReady(first: low, current: full, best: nil))
+        XCTAssertTrue(CameraWarmUp.isReady(first: nil, current: full, best: nil))
+    }
+
+    func testWarmUpAcceptsBestSizeOfSmallerCameras() {
+        let doorbell = FrameSize(width: 960, height: 1280)
+        XCTAssertTrue(CameraWarmUp.isReady(first: nil, current: doorbell, best: doorbell))
+        XCTAssertFalse(CameraWarmUp.isReady(first: nil, current: low, best: doorbell))
+    }
+
+    func testPreviewUsesSeparatePorts() {
+        let text = Go2RTC.configText(ffmpegPath: "/ffmpeg", ports: .preview)
+        XCTAssertTrue(text.contains("127.0.0.1:1985"))
+        XCTAssertTrue(text.contains("127.0.0.1:8555"))
+        XCTAssertFalse(text.contains("1984"))
+        XCTAssertTrue(text.contains(#"live: "ffmpeg:rtsp://127.0.0.1:8555/nest#video=copy""#))
+        XCTAssertEqual(Go2RTC.Ports.preview.snapshotURL.port, 1985)
+    }
+
+    func testFrameArgumentsMatchInterval() {
+        let everySecond = FFmpegCommand.frameArguments(input: "rtsp://in", interval: 1, size: full, output: "/f.jpg")
+        XCTAssertEqual(everySecond[everySecond.firstIndex(of: "-vf")! + 1], "fps=1/1,scale=1920:1080")
+        XCTAssertFalse(everySecond.contains("-skip_frame"))
+        XCTAssertEqual(everySecond.last, "/f.jpg")
+
+        let everyFive = FFmpegCommand.frameArguments(input: "rtsp://in", interval: 5, size: full, output: "/f.jpg")
+        XCTAssertEqual(everyFive[everyFive.firstIndex(of: "-vf")! + 1], "fps=1/5,scale=1920:1080")
+        XCTAssertEqual(everyFive[everyFive.firstIndex(of: "-skip_frame")! + 1], "nokey")
+        XCTAssertLessThan(everyFive.firstIndex(of: "-skip_frame")!, everyFive.firstIndex(of: "-i")!)
+    }
+
+    func testKeepAliveDiscardsVideo() {
+        let arguments = FFmpegCommand.keepAliveArguments(input: "rtsp://in")
+        XCTAssertEqual(arguments.suffix(5), ["-c", "copy", "-f", "null", "-"])
+        XCTAssertFalse(arguments.contains("-c:a"))
+    }
+}
+
 final class FFmpegTests: XCTestCase {
     func testCopyMode() {
         let arguments = FFmpegCommand.arguments(input: "rtsp://in", output: "rtmps://out", video: .init())
         XCTAssertEqual(arguments[arguments.firstIndex(of: "-c:v")! + 1], "copy")
         XCTAssertFalse(arguments.contains("libx264"))
         XCTAssertEqual(arguments.last, "rtmps://out")
+    }
+
+    func testEveryCommandUsesArrivalTimestamps() {
+        let commands = [
+            FFmpegCommand.arguments(input: "rtsp://in", output: "rtmps://out", video: .init()),
+            FFmpegCommand.keepAliveArguments(input: "rtsp://in"),
+            FFmpegCommand.frameArguments(input: "rtsp://in", interval: 1, size: FrameSize(width: 1920, height: 1080), output: "/f.jpg"),
+        ]
+        for arguments in commands {
+            let flag = arguments.firstIndex(of: "-use_wallclock_as_timestamps")
+            XCTAssertNotNil(flag)
+            XCTAssertEqual(arguments[flag! + 1], "1")
+            XCTAssertLessThan(flag!, arguments.firstIndex(of: "-i")!)
+        }
+        let streaming = commands[0]
+        XCTAssertEqual(streaming[streaming.firstIndex(of: "-af")! + 1], "aresample=async=1")
+    }
+
+    func testStreamHealthTriggersReconnect() {
+        XCTAssertFalse(StreamHealth(streamStatus: "active", health: "good", issues: []).needsReconnect)
+        XCTAssertFalse(StreamHealth(streamStatus: "active", health: "bad", issues: ["bitrateLow"]).needsReconnect)
+        XCTAssertTrue(StreamHealth(streamStatus: "active", health: "bad", issues: ["videoIngestionFasterThanRealtime", "bitrateLow"]).needsReconnect)
+        XCTAssertTrue(StreamHealth(streamStatus: "inactive", health: "noData", issues: []).needsReconnect)
     }
 
     func testTranscodeMode() {

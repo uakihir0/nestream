@@ -23,6 +23,10 @@ public actor Supervisor {
     /// Wait for the next slot instead of starting a broadcast this close to a boundary.
     static let rotationGuard: TimeInterval = 30
     static let maxRetryDelay: TimeInterval = 120
+    /// How often YouTube's stream health is checked while live (1 quota unit each).
+    static let healthCheckInterval: TimeInterval = 60
+    /// Consecutive unhealthy reports before FFmpeg is reconnected.
+    static let unhealthyReportsBeforeReconnect = 2
 
     private let config: NestreamConfig
     private let paths: AppPaths
@@ -39,6 +43,15 @@ public actor Supervisor {
     private var lastStatusWrite = Date.distantPast
     private var go2rtc: ChildProcess?
     private var ffmpeg: ChildProcess?
+    /// Holds the Nest session open so it stays at full resolution between FFmpeg runs.
+    private var keepAlive: ChildProcess?
+    private var lastKeepAliveStart = Date.distantPast
+    /// The camera stream has reached its full resolution since the session started.
+    private var cameraReady = false
+    /// Largest frame seen during this run, for cameras that never reach Full HD.
+    private var bestFrameSize: FrameSize?
+    private var nextHealthCheck = Date.distantPast
+    private var unhealthyReports = 0
 
     public init(
         config: NestreamConfig,
@@ -111,6 +124,7 @@ public actor Supervisor {
 
     private func runCycle() async throws {
         try await ensureGo2RTC()
+        try ensureKeepAlive()
 
         let slot = schedule.slot(containing: Date())
         let remaining = slot.end.timeIntervalSinceNow
@@ -140,6 +154,7 @@ public actor Supervisor {
     }
 
     private func runSlot(_ slot: ArchiveSlot, broadcastID: String, stream: YouTubeStream) async throws {
+        scheduleHealthCheck(after: Self.healthCheckInterval)
         while !isStopping {
             if Date() >= slot.end {
                 log.info("Rotation boundary reached at \(slot.key)")
@@ -154,8 +169,39 @@ public actor Supervisor {
                 return
             }
             try await superviseChildren(stream: stream)
+            try await checkStreamHealth(stream)
             await sleep(2)
         }
+    }
+
+    private func scheduleHealthCheck(after interval: TimeInterval) {
+        nextHealthCheck = Date().addingTimeInterval(interval)
+        unhealthyReports = 0
+    }
+
+    /// FFmpeg can keep running while YouTube no longer accepts the video (for example
+    /// after a timestamp jump), so watch YouTube's own report and reconnect when needed.
+    private func checkStreamHealth(_ stream: YouTubeStream) async throws {
+        guard Date() >= nextHealthCheck else { return }
+        nextHealthCheck = Date().addingTimeInterval(Self.healthCheckInterval)
+        guard let health = try? await youtube.streamHealth(id: stream.id) else { return }
+        guard health.needsReconnect else {
+            unhealthyReports = 0
+            return
+        }
+        unhealthyReports += 1
+        let summary = ([health.streamStatus] + health.issues).joined(separator: ", ")
+        log.warning("YouTube reports the stream as unhealthy (\(summary)); check \(unhealthyReports)/\(Self.unhealthyReportsBeforeReconnect)")
+        guard unhealthyReports >= Self.unhealthyReportsBeforeReconnect else { return }
+
+        log.warning("Reconnecting FFmpeg because YouTube is not using the video")
+        status.ffmpegRestarts += 1
+        status.lastError = "YouTube が映像を受け付けていなかったため、FFmpeg を再接続しました（\(summary)）"
+        status.lastErrorAt = Date()
+        writeStatus()
+        try await startFFmpeg(stream: stream)
+        // 再接続直後は YouTube の報告が古いままなので、しばらく待ってから再び確認する。
+        scheduleHealthCheck(after: Self.healthCheckInterval * 2)
     }
 
     private func waitForIngestAndGoLive(broadcastID: String, stream: YouTubeStream) async throws {
@@ -245,18 +291,19 @@ public actor Supervisor {
 
     private func ensureGo2RTC() async throws {
         if go2rtc?.isRunning == true { return }
-        if go2rtc == nil, await Self.go2rtcResponds() {
+        if go2rtc == nil, await Go2RTC.responds(.agent) {
             throw NestreamError(
                 "ポート \(Go2RTC.apiPort) を別のプロセスが使っています。そのプロセスを停止してください。"
             )
         }
         updateStatus(.waitingCamera, "go2rtc を起動しています")
+        cameraReady = false
         try startGo2RTC()
         for _ in 0..<40 where !isStopping {
             if go2rtc?.isRunning != true {
                 throw NestreamError("go2rtc が起動直後に終了しました (code \(go2rtc?.exitCode ?? -1))。ログを確認してください。")
             }
-            if await Self.go2rtcResponds() { return }
+            if await Go2RTC.responds(.agent) { return }
             try? await Task.sleep(for: .milliseconds(500))
         }
         if !isStopping {
@@ -285,6 +332,8 @@ public actor Supervisor {
 
     private func startFFmpeg(stream: YouTubeStream) async throws {
         await stopFFmpeg()
+        await waitForCameraWarmUp()
+        guard !isStopping else { return }
         ffmpeg = try ChildProcess(
             name: "ffmpeg",
             executable: ffmpegURL,
@@ -306,9 +355,18 @@ public actor Supervisor {
             self.go2rtc = nil
             try await ensureGo2RTC()
         }
+        if keepAlive?.isRunning != true {
+            // カメラとの接続が切れた可能性があるので、次の FFmpeg 起動前に画質を確かめ直す。
+            cameraReady = false
+            if Date().timeIntervalSince(lastKeepAliveStart) >= config.advanced.restartDelay {
+                log.warning("Camera keep-alive exited with code \(keepAlive?.exitCode.map(String.init) ?? "-"); restarting")
+                try ensureKeepAlive()
+            }
+        }
         if ffmpeg?.isRunning != true {
             log.warning("FFmpeg exited with code \(ffmpeg?.exitCode.map(String.init) ?? "-"); restarting")
             status.ffmpegRestarts += 1
+            cameraReady = false
             writeStatus()
             await sleep(config.advanced.restartDelay)
             if !isStopping {
@@ -322,36 +380,70 @@ public actor Supervisor {
         ffmpeg = nil
     }
 
-    private static func go2rtcResponds() async -> Bool {
-        var request = URLRequest(url: Go2RTC.apiURL, timeoutInterval: 2)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        let response = try? await URLSession.shared.data(for: request).1
-        return (response as? HTTPURLResponse)?.statusCode == 200
+    private func ensureKeepAlive() throws {
+        if keepAlive?.isRunning == true { return }
+        keepAlive = try ChildProcess(
+            name: "keepalive",
+            executable: ffmpegURL,
+            arguments: FFmpegCommand.keepAliveArguments(input: Go2RTC.rtspURL),
+            log: log
+        )
+        lastKeepAliveStart = Date()
+        log.info("Started camera keep-alive (pid \(keepAlive!.pid))")
+        recordChildren()
+    }
+
+    /// Waits until the camera delivers its full resolution, so that YouTube
+    /// ingests the stream at its best quality from the first frame.
+    private func waitForCameraWarmUp() async {
+        guard !cameraReady else { return }
+        let previous = (status.phase, status.message)
+        updateStatus(.waitingCamera, "カメラの映像が最高画質になるのを待っています")
+        defer { updateStatus(previous.0, previous.1) }
+
+        let deadline = Date().addingTimeInterval(CameraWarmUp.timeout)
+        var first: FrameSize?
+        var latest: FrameSize?
+        var reached = false
+        while !isStopping, Date() < deadline {
+            if let size = await Go2RTC.frameSize(.agent) {
+                latest = size
+                if CameraWarmUp.isReady(first: first, current: size, best: bestFrameSize) {
+                    reached = true
+                    break
+                }
+                first = first ?? size
+            }
+            await sleep(CameraWarmUp.pollInterval)
+        }
+        guard !isStopping else { return }
+        switch (latest, reached) {
+        case (let size?, true): log.info("Camera stream is at \(size)")
+        case (let size?, false): log.warning("Camera stayed at \(size) for \(Int(CameraWarmUp.timeout))s; streaming at that resolution")
+        case (nil, _): log.warning("No camera frame within \(Int(CameraWarmUp.timeout))s; starting FFmpeg anyway")
+        }
+        if let latest, latest.pixels > (bestFrameSize?.pixels ?? 0) {
+            bestFrameSize = latest
+        }
+        cameraReady = true
     }
 
     /// Remembers child PIDs so that a crashed agent's leftovers can be cleaned up.
     private func recordChildren() {
-        let pids = [go2rtc, ffmpeg].compactMap { $0?.pid }.map(String.init).joined(separator: "\n")
+        let pids = [go2rtc, keepAlive, ffmpeg].compactMap { $0?.pid }.map(String.init).joined(separator: "\n")
         try? Data(pids.utf8).write(to: paths.childPIDFile, options: .atomic)
     }
 
     private func killStaleChildren() {
         guard let text = try? String(contentsOf: paths.childPIDFile, encoding: .utf8) else { return }
         for pid in text.split(whereSeparator: \.isNewline).compactMap({ Int32($0) }) {
-            guard let path = Self.executablePath(of: pid),
+            guard let path = ProcessInfo.executablePath(of: pid),
                   [go2rtcURL.lastPathComponent, ffmpegURL.lastPathComponent].contains((path as NSString).lastPathComponent)
             else { continue }
             log.warning("Stopping leftover process \(pid) (\(path))")
             kill(pid, SIGTERM)
         }
         try? FileManager.default.removeItem(at: paths.childPIDFile)
-    }
-
-    private static func executablePath(of pid: Int32) -> String? {
-        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return String(decoding: buffer.prefix(Int(length)), as: UTF8.self)
     }
 
     // MARK: - Lifecycle helpers
@@ -367,6 +459,8 @@ public actor Supervisor {
             }
         }
         await stopFFmpeg()
+        await keepAlive?.stop()
+        keepAlive = nil
         await go2rtc?.stop()
         go2rtc = nil
         try? FileManager.default.removeItem(at: paths.childPIDFile)

@@ -45,6 +45,34 @@ public protocol YouTubeAPI: Sendable {
     func broadcastLifecycle(id: String) async throws -> String?
     func transitionBroadcast(id: String, to status: String) async throws
     func deleteBroadcast(id: String) async throws
+    /// Returns the ingest status and YouTube's health report, or `nil` when the stream no longer exists.
+    func streamHealth(id: String) async throws -> StreamHealth?
+}
+
+extension YouTubeAPI {
+    public func streamHealth(id: String) async throws -> StreamHealth? { nil }
+}
+
+/// What YouTube reports about the ingested video (`liveStreams.status`).
+public struct StreamHealth: Equatable, Sendable {
+    public var streamStatus: String
+    /// `good`, `ok`, `bad` or `noData`.
+    public var health: String?
+    /// `configurationIssues[].type`, e.g. `videoIngestionFasterThanRealtime`.
+    public var issues: [String]
+
+    public init(streamStatus: String, health: String?, issues: [String]) {
+        self.streamStatus = streamStatus
+        self.health = health
+        self.issues = issues
+    }
+
+    /// Issues that mean YouTube is not using the video, so FFmpeg should reconnect.
+    static let fatalIssues: Set<String> = ["videoIngestionFasterThanRealtime"]
+
+    public var needsReconnect: Bool {
+        streamStatus != "active" || !Self.fatalIssues.isDisjoint(with: issues)
+    }
 }
 
 public actor YouTubeClient: YouTubeAPI {
@@ -90,6 +118,18 @@ public actor YouTubeClient: YouTubeAPI {
         let item = try await firstItem("liveStreams", query: ["part": "status", "id": id])
         guard let item else { return nil }
         return (item["status"] as? [String: Any])?["streamStatus"] as? String ?? ""
+    }
+
+    public func streamHealth(id: String) async throws -> StreamHealth? {
+        let item = try await firstItem("liveStreams", query: ["part": "status", "id": id])
+        guard let status = item?["status"] as? [String: Any] else { return nil }
+        let health = status["healthStatus"] as? [String: Any]
+        let issues = (health?["configurationIssues"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String }
+        return StreamHealth(
+            streamStatus: status["streamStatus"] as? String ?? "",
+            health: health?["status"] as? String,
+            issues: issues
+        )
     }
 
     public func createBroadcast(
