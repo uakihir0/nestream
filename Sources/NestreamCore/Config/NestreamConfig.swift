@@ -123,10 +123,30 @@ public struct NestreamConfig: Codable, Equatable, Sendable {
         }
     }
 
+    public struct Notifications: Codable, Equatable, Sendable {
+        /// 空なら通知しない。
+        public var discordWebhookURL = ""
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            discordWebhookURL = try c.value(.discordWebhookURL, default: "")
+        }
+
+        public var isDiscordEnabled: Bool { discordWebhookURL.isFilled }
+
+        /// Why the Webhook URL cannot be used, or `nil` when it is empty or valid.
+        public var discordWebhookProblem: String? {
+            isDiscordEnabled ? DiscordWebhook.validate(discordWebhookURL) : nil
+        }
+    }
+
     public var nest = Nest()
     public var youtube = YouTube()
     public var video = Video()
     public var advanced = Advanced()
+    public var notifications = Notifications()
 
     public init() {}
 
@@ -136,6 +156,7 @@ public struct NestreamConfig: Codable, Equatable, Sendable {
         youtube = try c.value(.youtube, default: YouTube())
         video = try c.value(.video, default: Video())
         advanced = try c.value(.advanced, default: Advanced())
+        notifications = try c.value(.notifications, default: Notifications())
     }
 
     // MARK: - Validation
@@ -188,6 +209,9 @@ public struct NestreamConfig: Codable, Equatable, Sendable {
             problems.append("音声ビットレートは 128k の形式で入力してください")
         }
         if let error = TitleTemplate.validate(youtube.titleTemplate) {
+            problems.append(error)
+        }
+        if let error = notifications.discordWebhookProblem {
             problems.append(error)
         }
         return problems

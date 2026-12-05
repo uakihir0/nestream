@@ -213,6 +213,8 @@ private struct BroadcastSettings: View {
                 Text("まずは「そのまま送信」を使い、YouTube Studio でキーフレーム間隔の警告が続く場合だけ再エンコードに切り替えてください。")
             }
         }
+
+        NotificationSection()
     }
 
     private var titlePreview: String {
@@ -227,6 +229,36 @@ private struct BroadcastSettings: View {
             timeZone: model.config.timeZoneValue ?? .current
         )
         return "例: \(title)"
+    }
+}
+
+/// Discord webhook that receives the new watch URL whenever a broadcast starts.
+private struct NotificationSection: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let notifications = model.config.notifications
+        let error = notifications.discordWebhookProblem
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Discord Webhook URL", text: $model.config.notifications.discordWebhookURL,
+                          prompt: Text("https://discord.com/api/webhooks/…"))
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                }
+            }
+            LabeledContent("テスト") {
+                Button(model.isSendingTestNotification ? "送信中…" : "テスト投稿") { model.sendTestNotification() }
+                    .disabled(!notifications.isDiscordEnabled || error != nil || model.isSendingTestNotification)
+            }
+        } header: {
+            Text("通知")
+        } footer: {
+            FooterText {
+                Text("新しい配信が始まって URL が変わるたび（枠の切り替えや再起動のとき）に、タイトルと URL を投稿します。空欄なら通知しません。")
+                Text("Webhook URL は Discord のチャンネルの「設定」→「連携サービス」→「ウェブフック」で作成できます。")
+            }
+        }
     }
 }
 

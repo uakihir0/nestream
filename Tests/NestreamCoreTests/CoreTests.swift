@@ -150,6 +150,44 @@ final class ConfigTransferTests: XCTestCase {
     }
 }
 
+final class DiscordTests: XCTestCase {
+    func testWebhookValidation() {
+        XCTAssertNil(DiscordWebhook.validate("https://discord.com/api/webhooks/123456/abc-DEF_token"))
+        XCTAssertNil(DiscordWebhook.validate(" https://discordapp.com/api/webhooks/1/t "))
+        XCTAssertNotNil(DiscordWebhook.validate("http://discord.com/api/webhooks/1/t"))
+        XCTAssertNotNil(DiscordWebhook.validate("https://example.com/api/webhooks/1/t"))
+        XCTAssertNotNil(DiscordWebhook.validate("https://discord.com/channels/1/2"))
+        XCTAssertNotNil(DiscordWebhook.validate("https://discord.com/api/webhooks/abc/t"))
+    }
+
+    func testWebhookProblemOnlyWhenFilled() {
+        var config = NestreamConfig()
+        XCTAssertNil(config.notifications.discordWebhookProblem)
+        config.notifications.discordWebhookURL = "https://example.com"
+        XCTAssertNotNil(config.notifications.discordWebhookProblem)
+        XCTAssertTrue(config.problems().contains { $0.contains("Webhook") })
+    }
+
+    func testOlderConfigWithoutNotificationsDecodes() throws {
+        let data = Data(#"{"nest": {"deviceID": "d"}}"#.utf8)
+        let config = try JSONDecoder().decode(NestreamConfig.self, from: data)
+        XCTAssertEqual(config.notifications, .init())
+    }
+
+    func testLiveMessage() {
+        let start = utc("2026-12-05T09:00:00Z"), end = utc("2026-12-05T17:00:00Z")
+        let message = BroadcastNotice.liveMessage(
+            title: "Nest Cam", broadcastID: "abc", start: start, end: end, timeZone: tokyo, privacy: .unlisted
+        )
+        XCTAssertTrue(message.contains("12/5 18:00 – 2:00"))
+        XCTAssertTrue(message.contains("https://www.youtube.com/watch?v=abc"))
+        XCTAssertFalse(message.contains("非公開"))
+        XCTAssertTrue(BroadcastNotice.liveMessage(
+            title: "t", broadcastID: "a", start: start, end: end, timeZone: tokyo, privacy: .private
+        ).contains("非公開"))
+    }
+}
+
 final class CameraTests: XCTestCase {
     private let low = FrameSize(width: 640, height: 360)
     private let full = FrameSize(width: 1920, height: 1080)

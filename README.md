@@ -147,6 +147,13 @@ starts.
 | `~/Library/Logs/Nestream/agent.log` | Agent, go2rtc, and FFmpeg logs (rotated every 5 MB) |
 | `~/Library/Logs/Nestream/preview.log` | Logs of the app's camera preview |
 
+## Discord notifications
+
+Enter a Discord webhook URL under **Broadcast & Video** (配信と映像) > **Notifications** (通知) to post
+the title and watch URL whenever a new broadcast starts and the URL changes (at each archive rotation
+or restart). The agent posts it, so it works while the app is closed. Create the URL in the Discord
+channel's **Settings > Integrations > Webhooks**, and use **Send Test** (テスト投稿) to check it.
+
 ## Backing up settings
 
 **File > Export Settings…** (設定を書き出す…) saves all settings to a JSON file, and **File > Import

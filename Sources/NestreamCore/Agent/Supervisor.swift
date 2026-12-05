@@ -18,6 +18,8 @@ public actor Supervisor {
     struct State: Codable, Equatable {
         var stream: YouTubeStream?
         var broadcast: SavedBroadcast?
+        /// The last broadcast announced on Discord, so a restart does not post it again.
+        var notifiedBroadcastID: String?
     }
 
     /// Wait for the next slot instead of starting a broadcast this close to a boundary.
@@ -156,7 +158,31 @@ public actor Supervisor {
         }
         guard !isStopping else { return }
         updateStatus(.live, "YouTube へ配信中")
+        await announce(broadcastID: broadcastID, slot: slot)
         try await runSlot(slot, broadcastID: broadcastID, stream: stream)
+    }
+
+    /// Posts the new watch URL to Discord once per broadcast. Failures never stop streaming.
+    private func announce(broadcastID: String, slot: ArchiveSlot) async {
+        guard state.notifiedBroadcastID != broadcastID,
+              let webhook = DiscordWebhook(config.notifications.discordWebhookURL)
+        else { return }
+        state.notifiedBroadcastID = broadcastID
+        saveState()
+        let message = BroadcastNotice.liveMessage(
+            title: TitleTemplate.render(config.youtube.titleTemplate, start: slot.start, end: slot.end, timeZone: schedule.timeZone),
+            broadcastID: broadcastID,
+            start: slot.start,
+            end: slot.end,
+            timeZone: schedule.timeZone,
+            privacy: config.youtube.privacy
+        )
+        do {
+            try await webhook.post(message)
+            log.info("Posted broadcast \(broadcastID) to Discord")
+        } catch {
+            log.warning("Could not post to Discord: \(error.localizedDescription)")
+        }
     }
 
     private func runSlot(_ slot: ArchiveSlot, broadcastID: String, stream: YouTubeStream) async throws {

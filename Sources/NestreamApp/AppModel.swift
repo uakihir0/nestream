@@ -84,6 +84,7 @@ final class AppModel: ObservableObject {
                 || config.youtube.privacy != savedConfig.youtube.privacy
                 || config.youtube.titleTemplate != savedConfig.youtube.titleTemplate
                 || config.youtube.description != savedConfig.youtube.description
+                || config.notifications != savedConfig.notifications
         case .advanced: config.advanced != savedConfig.advanced
         case .dashboard, .logs: false
         }
@@ -98,6 +99,7 @@ final class AppModel: ObservableObject {
             !Bitrate.isValid(savedConfig.video.audioBitrate)
                 || (savedConfig.video.mode == .transcode && !Bitrate.isValid(savedConfig.video.videoBitrate))
                 || TitleTemplate.validate(savedConfig.youtube.titleTemplate) != nil
+                || savedConfig.notifications.discordWebhookProblem != nil
         case .advanced: savedConfig.timeZoneValue == nil || ffmpegURL == nil
         case .dashboard, .logs: false
         }
@@ -402,6 +404,26 @@ final class AppModel: ObservableObject {
                 NSApp.activate()
             } catch is CancellationError {
                 // ユーザーが取り消した。
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    @Published private(set) var isSendingTestNotification = false
+
+    /// Posts a test message with the Webhook URL being edited (saved or not).
+    func sendTestNotification() {
+        guard let webhook = DiscordWebhook(config.notifications.discordWebhookURL) else {
+            alertMessage = DiscordWebhook.validate(config.notifications.discordWebhookURL)
+            return
+        }
+        isSendingTestNotification = true
+        Task {
+            defer { isSendingTestNotification = false }
+            do {
+                try await webhook.post(BroadcastNotice.testMessage)
+                alertMessage = "Discord にテストメッセージを投稿しました。"
             } catch {
                 alertMessage = error.localizedDescription
             }
