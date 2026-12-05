@@ -113,8 +113,12 @@ public enum CameraWarmUp {
     /// - Parameters:
     ///   - first: The first frame seen since waiting started (`nil` for the first poll).
     ///   - best: The largest frame seen earlier in this run, for cameras below Full HD.
+    public static func isFull(_ size: FrameSize) -> Bool {
+        size.pixels >= fullResolution.pixels
+    }
+
     public static func isReady(first: FrameSize?, current: FrameSize, best: FrameSize?) -> Bool {
-        if current.pixels >= fullResolution.pixels { return true }
+        if isFull(current) { return true }
         if let best, current.pixels >= best.pixels { return true }
         if let first, current.pixels > first.pixels { return true }
         return false

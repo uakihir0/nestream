@@ -161,6 +161,11 @@ final class CameraTests: XCTestCase {
         XCTAssertTrue(CameraWarmUp.isReady(first: nil, current: full, best: nil))
     }
 
+    func testFullResolution() {
+        XCTAssertTrue(CameraWarmUp.isFull(full))
+        XCTAssertFalse(CameraWarmUp.isFull(low))
+    }
+
     func testWarmUpAcceptsBestSizeOfSmallerCameras() {
         let doorbell = FrameSize(width: 960, height: 1280)
         XCTAssertTrue(CameraWarmUp.isReady(first: nil, current: doorbell, best: doorbell))

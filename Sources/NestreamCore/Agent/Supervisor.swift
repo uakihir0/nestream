@@ -27,6 +27,8 @@ public actor Supervisor {
     static let healthCheckInterval: TimeInterval = 60
     /// Consecutive unhealthy reports before FFmpeg is reconnected.
     static let unhealthyReportsBeforeReconnect = 2
+    /// How often the camera resolution is checked while FFmpeg sends less than Full HD.
+    static let resolutionCheckInterval: TimeInterval = 20
 
     private let config: NestreamConfig
     private let paths: AppPaths
@@ -52,6 +54,10 @@ public actor Supervisor {
     private var bestFrameSize: FrameSize?
     private var nextHealthCheck = Date.distantPast
     private var unhealthyReports = 0
+    /// Resolution the camera had when FFmpeg started. YouTube keeps the quality of the
+    /// first frames, so a later increase needs an FFmpeg reconnect to take effect.
+    private var streamingFrameSize: FrameSize?
+    private var nextResolutionCheck = Date.distantPast
 
     public init(
         config: NestreamConfig,
@@ -170,8 +176,25 @@ public actor Supervisor {
             }
             try await superviseChildren(stream: stream)
             try await checkStreamHealth(stream)
+            try await checkResolutionUpgrade(stream)
             await sleep(2)
         }
+    }
+
+    /// Nest sometimes takes longer than the warm-up to raise the resolution. When it
+    /// does, reconnect FFmpeg so that YouTube switches to the higher quality.
+    private func checkResolutionUpgrade(_ stream: YouTubeStream) async throws {
+        guard let sending = streamingFrameSize, !CameraWarmUp.isFull(sending),
+              Date() >= nextResolutionCheck
+        else { return }
+        nextResolutionCheck = Date().addingTimeInterval(Self.resolutionCheckInterval)
+        guard let current = await Go2RTC.frameSize(.agent), current.pixels > sending.pixels else { return }
+
+        log.info("Camera reached \(current) (sending \(sending)); reconnecting FFmpeg for the higher resolution")
+        bestFrameSize = current
+        streamingFrameSize = current
+        cameraReady = true
+        try await startFFmpeg(stream: stream)
     }
 
     private func scheduleHealthCheck(after interval: TimeInterval) {
@@ -425,6 +448,8 @@ public actor Supervisor {
         if let latest, latest.pixels > (bestFrameSize?.pixels ?? 0) {
             bestFrameSize = latest
         }
+        streamingFrameSize = latest
+        nextResolutionCheck = Date().addingTimeInterval(Self.resolutionCheckInterval)
         cameraReady = true
     }
 
