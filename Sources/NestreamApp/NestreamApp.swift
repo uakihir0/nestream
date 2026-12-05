@@ -29,6 +29,10 @@ struct NestreamApp: App {
                 }
                 Divider()
             }
+            CommandGroup(replacing: .importExport) {
+                Button("設定を書き出す…") { model.exportSettings() }
+                Button("設定を読み込む…") { model.importSettings() }
+            }
             CommandGroup(after: .appInfo) {
                 Button("状態を更新") { Task { await model.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)

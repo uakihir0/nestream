@@ -110,6 +110,46 @@ final class ConfigTests: XCTestCase {
     }
 }
 
+final class ConfigTransferTests: XCTestCase {
+    private var sample: NestreamConfig {
+        var config = NestreamConfig()
+        config.nest = .filled
+        config.youtube.refreshToken = "1//token"
+        config.youtube.description = "line one\nline two"
+        config.video.mode = .transcode
+        config.advanced.preventSleep = false
+        return config
+    }
+
+    func testRoundTripKeepsEverySetting() throws {
+        let data = try ConfigTransfer.exportData(sample)
+        XCTAssertEqual(try ConfigTransfer.importConfig(from: data), sample)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(object?["format"] as? String, "nestream-config")
+        XCTAssertEqual(object?["version"] as? Int, 1)
+    }
+
+    func testAcceptsPlainConfigFile() throws {
+        let data = try JSONEncoder().encode(sample)
+        XCTAssertEqual(try ConfigTransfer.importConfig(from: data), sample)
+    }
+
+    func testRejectsUnrelatedOrNewerFiles() {
+        XCTAssertThrowsError(try ConfigTransfer.importConfig(from: Data("not json".utf8)))
+        XCTAssertThrowsError(try ConfigTransfer.importConfig(from: Data(#"{"name": "other"}"#.utf8)))
+        XCTAssertThrowsError(try ConfigTransfer.importConfig(from: Data(#"{"format": "other", "version": 1}"#.utf8)))
+        XCTAssertThrowsError(try ConfigTransfer.importConfig(from: Data(#"{"format": "nestream-config", "version": 2, "config": {}}"#.utf8)))
+    }
+
+    func testExportFileIsPrivate() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ConfigTransfer.export(sample, to: url)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+    }
+}
+
 final class CameraTests: XCTestCase {
     private let low = FrameSize(width: 640, height: 360)
     private let full = FrameSize(width: 1920, height: 1080)

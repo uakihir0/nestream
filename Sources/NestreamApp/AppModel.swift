@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NestreamCore
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -410,6 +411,64 @@ final class AppModel: ObservableObject {
 
     func revealDataFolder() {
         NSWorkspace.shared.activateFileViewerSelecting([paths.configFile])
+    }
+
+    // MARK: - Export / import
+
+    /// Writes the saved settings (including secrets) to a file the user picks.
+    func exportSettings() {
+        let panel = NSSavePanel()
+        panel.title = "設定を書き出す"
+        panel.message = hasUnsavedChanges
+            ? "保存済みの設定を書き出します（未保存の変更は含まれません）。ファイルには Client Secret と Refresh Token が含まれます。"
+            : "ファイルには Client Secret と Refresh Token が含まれます。安全な場所に保管してください。"
+        panel.nameFieldStringValue = ConfigTransfer.suggestedFileName()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try ConfigTransfer.export(savedConfig, to: url)
+        } catch {
+            alertMessage = "設定を書き出せませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    /// Replaces all settings with those in a file the user picks, after confirmation.
+    func importSettings() {
+        let panel = NSOpenPanel()
+        panel.title = "設定を読み込む"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let imported: NestreamConfig
+        do {
+            imported = try ConfigTransfer.importConfig(from: url)
+        } catch {
+            alertMessage = "設定を読み込めませんでした: \(error.localizedDescription)"
+            return
+        }
+        guard imported != savedConfig || hasUnsavedChanges else {
+            alertMessage = "読み込んだ設定は現在の設定と同じです。"
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "現在の設定を置き換えますか？"
+        var details = ["「\(url.lastPathComponent)」の内容で、すべての設定を上書きします。"]
+        if hasUnsavedChanges { details.append("未保存の変更は失われます。") }
+        if isEnabled { details.append("配信中の場合、反映には再起動が必要です。") }
+        if !imported.problems().isEmpty { details.append("読み込んだ設定には未入力または誤りのある項目があります。") }
+        alert.informativeText = details.joined(separator: "\n")
+        alert.addButton(withTitle: "置き換える")
+        alert.addButton(withTitle: "キャンセル")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        config = imported
+        if saveConfig(), !imported.problems().isEmpty {
+            selection = firstIncompleteSettingsPage
+        }
     }
 }
 

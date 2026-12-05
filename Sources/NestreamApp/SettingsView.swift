@@ -268,12 +268,24 @@ private struct AdvancedSettings: View {
             }
         }
 
-        Section("データ") {
+        Section {
+            LabeledContent("設定のバックアップ") {
+                HStack {
+                    Button("書き出す…") { model.exportSettings() }
+                    Button("読み込む…") { model.importSettings() }
+                }
+            }
             LabeledContent("設定と状態") {
                 Button("Finder で表示") { model.revealDataFolder() }
             }
             LabeledContent("ログ") {
                 Button("Finder で表示") { model.revealLogs() }
+            }
+        } header: {
+            Text("データ")
+        } footer: {
+            FooterText {
+                Text("書き出したファイルにはすべての設定が含まれ、Client Secret と Refresh Token も入っています。別の Mac に移すときは、読み込んだ後に「配信を開始」すると YouTube の受信用ストリームが新しく作られます。")
             }
         }
     }
