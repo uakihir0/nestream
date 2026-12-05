@@ -27,6 +27,11 @@ struct ContentView: View {
                 }
             }
         }
+        // 設定画面の Link なども、選んだブラウザで開く。
+        .environment(\.openURL, OpenURLAction { url in
+            model.openInBrowser(url)
+            return .handled
+        })
         .alert(
             "Nestream",
             isPresented: Binding(

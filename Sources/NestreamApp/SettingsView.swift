@@ -247,6 +247,8 @@ private struct AdvancedSettings: View {
             TextField("タイムゾーン", text: $model.config.advanced.timeZone, prompt: Text("Asia/Tokyo"))
         }
 
+        BrowserSection()
+
         Section {
             TextField("場所", text: $model.config.advanced.ffmpegPath, prompt: Text("自動検出"))
             LabeledContent("使用する FFmpeg") {
@@ -288,6 +290,46 @@ private struct AdvancedSettings: View {
                 Text("書き出したファイルにはすべての設定が含まれ、Client Secret と Refresh Token も入っています。別の Mac に移すときは、読み込んだ後に「配信を開始」すると YouTube の受信用ストリームが新しく作られます。")
             }
         }
+    }
+}
+
+/// Picks the browser for links and Google sign-in. Applied immediately (not part of the Save draft).
+private struct BrowserSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var browsers: [BrowserChoice.Browser] = []
+
+    var body: some View {
+        Section {
+            Picker("リンクを開くブラウザ", selection: $model.browserBundleID) {
+                Text("システムの既定（\(BrowserChoice.systemDefaultName)）").tag("")
+                if !browsers.isEmpty { Divider() }
+                ForEach(browsers) { browser in
+                    Label {
+                        Text(browser.name)
+                    } icon: {
+                        Image(nsImage: icon(for: browser))
+                    }
+                    .tag(browser.bundleID)
+                }
+                // 選んだブラウザが削除された場合も選択を表示できるようにする。
+                if !model.browserBundleID.isEmpty, !browsers.contains(where: { $0.bundleID == model.browserBundleID }) {
+                    Text("見つかりません（\(model.browserBundleID)）").tag(model.browserBundleID)
+                }
+            }
+        } header: {
+            Text("ブラウザ")
+        } footer: {
+            FooterText {
+                Text("Google の認証、YouTube、Studio、go2rtc、設定画面のリンクをこのブラウザで開きます。既定のブラウザを切り替えても変わりません。")
+            }
+        }
+        .onAppear { browsers = BrowserChoice.installedBrowsers() }
+    }
+
+    private func icon(for browser: BrowserChoice.Browser) -> NSImage {
+        let image = NSWorkspace.shared.icon(forFile: browser.url.path)
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
 }
 

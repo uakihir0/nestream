@@ -32,6 +32,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var warmPorts: Go2RTC.Ports?
     private var warmSize = FrameSize(width: 1920, height: 1080)
     private var warmUp: (ports: Go2RTC.Ports, first: FrameSize?, since: Date)?
+    /// リンクや Google の認証を開くブラウザ（バンドル ID）。空ならシステムの既定。
+    @Published var browserBundleID = UserDefaults.standard.string(forKey: BrowserChoice.defaultsKey) ?? "" {
+        didSet { UserDefaults.standard.set(browserBundleID, forKey: BrowserChoice.defaultsKey) }
+    }
     @Published var previewMode = PreviewMode.saved {
         didSet { UserDefaults.standard.set(previewMode.rawValue, forKey: PreviewMode.defaultsKey) }
     }
@@ -378,7 +382,7 @@ final class AppModel: ObservableObject {
             defer { isAuthorizing = false }
             do {
                 let token = try await authorizer.authorize { url in
-                    Task { @MainActor in NSWorkspace.shared.open(url) }
+                    Task { @MainActor in self.openInBrowser(url) }
                 }
                 config.youtube.refreshToken = token
                 saveConfig()
@@ -397,12 +401,16 @@ final class AppModel: ObservableObject {
 
     // MARK: - Shortcuts
 
+    func openInBrowser(_ url: URL) {
+        BrowserChoice.open(url, bundleID: browserBundleID)
+    }
+
     func open(_ url: URL?) {
-        if let url { NSWorkspace.shared.open(url) }
+        if let url { openInBrowser(url) }
     }
 
     func openCameraPreview() {
-        NSWorkspace.shared.open((cameraPorts ?? .agent).webURL)
+        openInBrowser((cameraPorts ?? .agent).webURL)
     }
 
     func revealLogs() {
