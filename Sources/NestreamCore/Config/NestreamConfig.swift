@@ -16,6 +16,32 @@ public enum PrivacyStatus: String, Codable, CaseIterable, Identifiable, Sendable
     }
 }
 
+/// Spoken languages offered for a broadcast's video (YouTube language codes).
+/// YouTube uses the language to generate automatic captions; whether captions
+/// are actually available depends on YouTube.
+public enum AudioLanguage {
+    public struct Option: Identifiable, Hashable, Sendable {
+        public let code: String
+        public let name: String
+        public var id: String { code }
+    }
+
+    public static let options: [Option] = [
+        ("ja", "日本語"), ("en", "英語"), ("ko", "韓国語"),
+        ("zh-CN", "中国語（簡体字）"), ("zh-TW", "中国語（繁体字）"),
+        ("es", "スペイン語"), ("fr", "フランス語"), ("de", "ドイツ語"), ("it", "イタリア語"),
+        ("pt", "ポルトガル語"), ("ru", "ロシア語"), ("nl", "オランダ語"), ("tr", "トルコ語"),
+        ("uk", "ウクライナ語"), ("vi", "ベトナム語"), ("id", "インドネシア語"), ("th", "タイ語"),
+        ("hi", "ヒンディー語"), ("ar", "アラビア語"),
+    ].map { Option(code: $0.0, name: $0.1) }
+
+    /// Display name for a code, including codes not in `options` (e.g. from an imported file).
+    public static func name(for code: String) -> String {
+        if code.isEmpty { return "指定しない" }
+        return options.first { $0.code == code }?.name ?? code
+    }
+}
+
 public enum VideoMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case copy
     case transcode

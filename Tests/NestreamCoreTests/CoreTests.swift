@@ -150,6 +150,21 @@ final class ConfigTransferTests: XCTestCase {
     }
 }
 
+final class AudioLanguageTests: XCTestCase {
+    func testOptionsAreUniqueAndDefaultIsJapanese() {
+        let codes = AudioLanguage.options.map(\.code)
+        XCTAssertEqual(Set(codes).count, codes.count)
+        XCTAssertEqual(codes.first, "ja")
+        XCTAssertEqual(NestreamConfig().youtube.audioLanguage, "ja")
+    }
+
+    func testNames() {
+        XCTAssertEqual(AudioLanguage.name(for: "ja"), "日本語")
+        XCTAssertEqual(AudioLanguage.name(for: ""), "指定しない")
+        XCTAssertEqual(AudioLanguage.name(for: "sv"), "sv")
+    }
+}
+
 final class DiscordTests: XCTestCase {
     func testWebhookValidation() {
         XCTAssertNil(DiscordWebhook.validate("https://discord.com/api/webhooks/123456/abc-DEF_token"))
