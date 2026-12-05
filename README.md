@@ -32,6 +32,19 @@ Nest Cam ──WebRTC──> go2rtc ──RTSP(127.0.0.1)──> FFmpeg ──RT
 go2rtc is bundled with the app (a pinned version is downloaded at build time and its SHA256
 is verified).
 
+## Download
+
+Download `Nestream-<version>.zip` from [Releases](https://github.com/uakihir0/nestream/releases),
+unzip it, and move `Nestream.app` to `/Applications`. It runs on both Apple silicon and Intel Macs.
+
+Builds that are not notarized by Apple are blocked the first time you open them. Open the app once,
+then go to **System Settings > Privacy & Security** and click **Open Anyway**. You can also run
+`xattr -dr com.apple.quarantine /Applications/Nestream.app` in Terminal.
+
+Pushing a `v*` tag (e.g. `v2.0.0`) builds and publishes a release with
+[.github/workflows/release.yml](.github/workflows/release.yml). The comments in that file list
+the secrets needed for Developer ID signing and notarization.
+
 ## Building and initial setup
 
 ```bash
@@ -49,6 +62,10 @@ If the OAuth consent screen in Google Cloud is in testing mode, add the Google a
 for streaming as a test user.
 
 You can also check the status and start/stop streaming from the menu bar icon.
+
+The browser used for Google sign-in and links (YouTube, Studio, go2rtc) can be chosen under
+**Advanced** (詳細) > **Browser** (ブラウザ). It stays the same even if you switch the system's
+default browser.
 
 ## How it works
 
@@ -93,6 +110,25 @@ finalized and the current slot is started.
 Start with pass-through, and switch to re-encode only if YouTube Studio keeps warning about the
 keyframe interval.
 
+Nest starts every stream at 640x360 and raises it to 1920x1080 a few seconds later. The agent
+waits for the full resolution before it starts sending to YouTube, so YouTube receives the full
+resolution from the first frame. It also keeps one extra connection to the camera open, so
+reconnecting FFmpeg at each archive rotation does not drop the resolution again.
+
+### Camera preview
+
+While streaming is stopped, the app runs its own go2rtc (ports `1985` / `8555`) so you can see
+the camera on the dashboard. It stops when you start streaming, close the window, or quit the app.
+While streaming, the dashboard shows the agent's camera feed instead.
+
+Choose how the picture updates from the menu at the top right of the camera:
+
+| Mode | How it works |
+| --- | --- |
+| Real-time (default) | Live video over MSE. The stream is passed through FFmpeg (copy) first, because go2rtc keeps the 640x360 header from when Nest connected |
+| Every second | FFmpeg decodes the stream and writes a JPEG every second |
+| Every 5 seconds | Same, but only keyframes are decoded, which uses very little CPU |
+
 ### Network
 
 The go2rtc API (`1984`) and RTSP (`8554`) listen on `127.0.0.1` only. The connection to Nest is
@@ -108,6 +144,15 @@ starts.
 | `~/Library/Application Support/Nestream/state.json` | Reusable stream and current broadcast (`0600`, contains the stream key) |
 | `~/Library/Application Support/Nestream/status.json` | Current agent status (used by the app for display) |
 | `~/Library/Logs/Nestream/agent.log` | Agent, go2rtc, and FFmpeg logs (rotated every 5 MB) |
+| `~/Library/Logs/Nestream/preview.log` | Logs of the app's camera preview |
+
+## Backing up settings
+
+**File > Export Settings…** (設定を書き出す…) saves all settings to a JSON file, and **File > Import
+Settings…** (設定を読み込む…) replaces the current settings with one. The same buttons are under
+**Advanced** (詳細) > Data. The file contains the Client Secrets and Refresh Tokens and is saved with
+`0600` permissions, so keep it somewhere safe. A plain `config.json` can also be imported. The
+YouTube ingest stream is not included; a new one is created the first time you start streaming.
 
 ## Using it from the terminal
 
