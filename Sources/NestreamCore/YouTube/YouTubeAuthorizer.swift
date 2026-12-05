@@ -125,16 +125,22 @@ final class LoopbackServer: @unchecked Sendable {
         listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
+        // 状態の通知は複数回来るので、最初の 1 回だけ continuation を再開する。
+        @Sendable func claimFirst(_ done: inout Bool) -> Bool {
+            let first = !done
+            done = true
+            return first
+        }
         return try await withCheckedThrowingContinuation { continuation in
             let resumed = Locked(false)
             listener.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    if !resumed.withLock({ defer { $0 = true }; return $0 }) {
+                    if resumed.withLock({ claimFirst(&$0) }) {
                         continuation.resume(returning: listener.port?.rawValue ?? 0)
                     }
                 case .failed(let error):
-                    if !resumed.withLock({ defer { $0 = true }; return $0 }) {
+                    if resumed.withLock({ claimFirst(&$0) }) {
                         continuation.resume(throwing: error)
                     }
                 default:
