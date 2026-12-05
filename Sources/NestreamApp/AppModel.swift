@@ -168,6 +168,12 @@ final class AppModel: ObservableObject {
             .count
     }
 
+    /// Whether there is a camera feed to show (the agent's, or the app's own preview).
+    var isCameraAvailable: Bool {
+        if case .running = agentState { return true }
+        return agentState == .notInstalled && canPreview
+    }
+
     /// Whether the camera can be shown without the agent.
     var canPreview: Bool {
         savedConfig.isNestConfigured && ffmpegURL != nil && Executables.go2rtc(paths: paths) != nil
@@ -177,6 +183,13 @@ final class AppModel: ObservableObject {
     /// and keeps the still-frame writer in step with the preview mode.
     /// Called about once a second while the dashboard is visible.
     func updateCamera() async {
+        guard previewMode != .hidden else {
+            await stopCamera()
+            snapshot = nil
+            snapshotDate = nil
+            previewError = nil
+            return
+        }
         let ports: Go2RTC.Ports?
         switch agentState {
         case .running:

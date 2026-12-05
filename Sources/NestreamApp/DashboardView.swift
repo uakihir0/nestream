@@ -88,7 +88,7 @@ private struct CameraStage: View {
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
         .overlay(alignment: .topLeading) { StatusChip(state: state).padding(16) }
         .overlay(alignment: .topTrailing) {
-            if model.cameraPorts != nil {
+            if model.cameraPorts != nil || (model.previewMode == .hidden && model.isCameraAvailable) {
                 PreviewModeMenu().padding(16)
             }
         }
@@ -113,7 +113,8 @@ private struct CameraStage: View {
             state: model.overall,
             error: model.status?.lastError ?? model.previewError,
             isBusy: model.isBusy,
-            isConnecting: model.cameraPorts != nil || model.previewError != nil
+            isConnecting: model.cameraPorts != nil || model.previewError != nil,
+            isHidden: model.previewMode == .hidden && model.isCameraAvailable
         )
     }
 }
@@ -131,7 +132,7 @@ private struct PreviewModeMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(model.previewMode.label, systemImage: model.previewMode == .live ? "video.fill" : "camera.aperture")
+            Label(model.previewMode.label, systemImage: model.previewMode.symbol)
                 .font(.callout)
         }
         .menuStyle(.button)
@@ -148,6 +149,8 @@ private struct Placeholder: View {
     let isBusy: Bool
     /// 停止中にプレビューでカメラへ接続している。
     var isConnecting = false
+    /// プレビューを非表示にしている。
+    var isHidden = false
 
     var body: some View {
         ZStack {
@@ -191,12 +194,14 @@ private struct Placeholder: View {
     }
 
     private var symbol: String {
+        if isHidden { return "eye.slash" }
         if showsError { return "exclamationmark.triangle" }
         return state == .stopped && !isConnecting ? "video.slash" : "video"
     }
 
     private var title: String {
-        switch state {
+        if isHidden { return "プレビューは非表示です" }
+        return switch state {
         case .stopped where isConnecting: showsError ? "カメラに接続できません" : "カメラの映像を取得しています"
         case .stopped: "カメラは停止中です"
         case .recovering, .needsAttention, .notResponding: state.title
@@ -205,6 +210,7 @@ private struct Placeholder: View {
     }
 
     private var message: String {
+        if isHidden { return "右上のメニューから表示できます。配信には影響しません。" }
         if showsError { return error ?? state.detail }
         if state == .stopped, isConnecting { return "高画質になるまで数秒かかります。配信はまだ始まっていません。" }
         return state.detail

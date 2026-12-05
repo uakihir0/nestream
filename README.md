@@ -128,6 +128,7 @@ Choose how the picture updates from the menu at the top right of the camera:
 | Real-time (default) | Live video over MSE. The stream is passed through FFmpeg (copy) first, because go2rtc keeps the 640x360 header from when Nest connected |
 | Every second | FFmpeg decodes the stream and writes a JPEG every second |
 | Every 5 seconds | Same, but only keyframes are decoded, which uses very little CPU |
+| Hidden | Shows nothing and runs no preview processes. Streaming is not affected |
 
 ### Network
 
