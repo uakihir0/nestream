@@ -44,6 +44,13 @@ public struct AppPaths: Sendable, Equatable {
     public var launchdLog: URL { logsDirectory.appendingPathComponent("launchd.log") }
     /// 前回起動した子プロセスの PID。異常終了後の残留プロセス掃除に使う。
     public var childPIDFile: URL { root.appendingPathComponent("children.pid") }
+    /// アプリがカメラを表示するための go2rtc (エージェント停止中だけ動く)。
+    public var previewGo2RTCConfigFile: URL { root.appendingPathComponent("preview-go2rtc.yaml") }
+    public var previewPIDFile: URL { root.appendingPathComponent("preview.pid") }
+    public var previewLog: URL { logsDirectory.appendingPathComponent("preview.log") }
+    /// 1 秒・5 秒ごとのプレビューで FFmpeg が書き出す最新のカメラ映像。
+    public var previewFrameFile: URL { root.appendingPathComponent("preview-frame.jpg") }
+    public var previewFramePIDFile: URL { root.appendingPathComponent("preview-frame.pid") }
 
     public func createDirectories() throws {
         let fileManager = FileManager.default

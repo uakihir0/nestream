@@ -16,21 +16,44 @@ final class AppModel: ObservableObject {
     /// 配信中に設定を保存した。反映には再起動が必要。
     @Published private(set) var needsRestart = false
     @Published var alertMessage: String?
-    /// 直近のカメラ映像。配信中だけ go2rtc から取得する。
+    /// 直近のカメラ映像。配信中はエージェントの go2rtc、停止中はプレビュー用の go2rtc から取得する。
     @Published private(set) var snapshot: NSImage?
     @Published private(set) var snapshotDate: Date?
+    /// 配信していない間、アプリ専用の go2rtc でカメラを表示している。
+    @Published private(set) var isPreviewing = false
+    /// カメラ映像を取得している go2rtc。映像を表示できないときは nil。
+    @Published private(set) var cameraPorts: Go2RTC.Ports?
+    /// リアルタイム表示で映像が再生されている。
+    @Published private(set) var isLivePlaying = false
+    /// 最高画質に上がった go2rtc。表示はここに接続してから始める
+    /// （低解像度のうちに始めると、リアルタイム表示は切り替わりでデコードに失敗し、
+    /// 静止画は FFmpeg が最初の 640x360 のまま書き出し続けるため）。
+    @Published private(set) var warmPorts: Go2RTC.Ports?
+    private var warmSize = FrameSize(width: 1920, height: 1080)
+    private var warmUp: (ports: Go2RTC.Ports, first: FrameSize?, since: Date)?
+    @Published var previewMode = PreviewMode.saved {
+        didSet { UserDefaults.standard.set(previewMode.rawValue, forKey: PreviewMode.defaultsKey) }
+    }
+    @Published private(set) var previewError: String?
+    private var previewStartedAt: Date?
     /// 直近 15 分のエラー行数（サイドバーのログに表示）。
     @Published private(set) var recentErrorCount: Int?
     private var lastErrorScan = Date.distantPast
 
     let paths = AppPaths.standard
     private let launchAgent: LaunchAgent
+    private let preview: CameraPreview
+    private let frameGrabber: FrameGrabber
+    private let previewLog: LogFile
     private var started = false
     private var refreshTask: Task<Void, Never>?
     private var authorizationTask: Task<Void, Never>?
 
     init() {
         launchAgent = LaunchAgent(paths: paths)
+        previewLog = LogFile(url: paths.previewLog, maxBytes: 1024 * 1024, keep: 1, echo: false)
+        preview = CameraPreview(paths: paths, log: previewLog)
+        frameGrabber = FrameGrabber(paths: paths, log: previewLog)
     }
 
     // MARK: - Derived state
@@ -98,6 +121,11 @@ final class AppModel: ObservableObject {
             alertMessage = "設定を読み込めませんでした: \(error.localizedDescription)"
         }
         installAgentBinaries()
+        Self.killCameraProcesses(paths: paths)
+        let paths = self.paths
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            Self.killCameraProcesses(paths: paths)
+        }
         await refresh()
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -120,6 +148,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private nonisolated static func killCameraProcesses(paths: AppPaths) {
+        FrameGrabber.killLeftovers(paths: paths)
+        CameraPreview.killLeftovers(paths: paths)
+    }
+
     private nonisolated static func countRecentErrors(in url: URL) -> Int {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -130,21 +163,130 @@ final class AppModel: ObservableObject {
             .count
     }
 
-    /// Fetches a still frame from go2rtc while the agent is running.
-    func refreshSnapshot() async {
-        guard case .running = agentState else {
-            snapshot = nil
-            snapshotDate = nil
+    /// Whether the camera can be shown without the agent.
+    var canPreview: Bool {
+        savedConfig.isNestConfigured && ffmpegURL != nil && Executables.go2rtc(paths: paths) != nil
+    }
+
+    /// Picks the go2rtc to watch (the agent's while it runs, otherwise the app's own)
+    /// and keeps the still-frame writer in step with the preview mode.
+    /// Called about once a second while the dashboard is visible.
+    func updateCamera() async {
+        let ports: Go2RTC.Ports?
+        switch agentState {
+        case .running:
+            await stopPreview()
+            ports = .agent
+        case .notInstalled where canPreview:
+            ports = await startPreview() ? CameraPreview.ports : nil
+        default:
+            await stopPreview()
+            ports = nil
+        }
+        if cameraPorts != ports {
+            cameraPorts = ports
+            isLivePlaying = false
+            warmPorts = nil
+            warmUp = nil
+        }
+        if let ports, warmPorts != ports {
+            await checkWarmUp(ports)
+        }
+
+        guard let ports, warmPorts == ports, let interval = previewMode.interval, let ffmpegURL else {
+            await frameGrabber.stop()
+            if ports == nil || previewMode == .live {
+                snapshot = nil
+                snapshotDate = nil
+            }
+            checkPreviewProgress(hasPicture: isLivePlaying)
             return
         }
-        var request = URLRequest(url: Go2RTC.snapshotURL, timeoutInterval: 8)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let image = NSImage(data: data)
+        do {
+            try await frameGrabber.ensureRunning(input: ports.rtspURL, interval: interval, size: warmSize, ffmpegURL: ffmpegURL)
+        } catch {
+            previewError = error.localizedDescription
+            return
+        }
+        loadFrame()
+        checkPreviewProgress(hasPicture: snapshot != nil)
+    }
+
+    private func checkWarmUp(_ ports: Go2RTC.Ports) async {
+        var state = warmUp?.ports == ports ? warmUp! : (ports: ports, first: nil, since: Date())
+        if let size = await Go2RTC.frameSize(ports) {
+            if CameraWarmUp.isReady(first: state.first, current: size, best: nil)
+                || Date().timeIntervalSince(state.since) > CameraWarmUp.timeout {
+                warmPorts = ports
+                warmSize = size
+                warmUp = nil
+                return
+            }
+            state.first = state.first ?? size
+        }
+        warmUp = state
+    }
+
+    /// Loads the JPEG written by the frame grabber when it is newer than the one shown.
+    private func loadFrame() {
+        let url = frameGrabber.frameURL
+        guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+              modified != snapshotDate,
+              let image = NSImage(contentsOf: url)
         else { return }
         snapshot = image
-        snapshotDate = Date()
+        snapshotDate = modified
+    }
+
+    private func checkPreviewProgress(hasPicture: Bool) {
+        if hasPicture {
+            previewError = nil
+        } else if isPreviewing, let since = previewStartedAt, Date().timeIntervalSince(since) > 30 {
+            previewError = "カメラの映像を取得できません。Nest の認証情報を確認してください。"
+        }
+    }
+
+    func setLivePlaying(_ playing: Bool) {
+        isLivePlaying = playing
+    }
+
+    func logLiveView(_ message: String) {
+        previewLog.log(.warning, message, source: "live")
+    }
+
+    private func startPreview() async -> Bool {
+        guard let go2rtcURL = Executables.go2rtc(paths: paths), let ffmpegURL else { return false }
+        do {
+            try await preview.ensureRunning(nest: savedConfig.nest, go2rtcURL: go2rtcURL, ffmpegURL: ffmpegURL)
+            if !isPreviewing {
+                isPreviewing = true
+                previewStartedAt = Date()
+                previewError = nil
+            }
+            return true
+        } catch {
+            previewError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func stopPreview() async {
+        guard isPreviewing else { return }
+        await frameGrabber.stop()
+        await preview.stop()
+        isPreviewing = false
+        previewStartedAt = nil
+        previewError = nil
+    }
+
+    /// Stops everything the dashboard started for showing the camera.
+    func stopCamera() async {
+        await frameGrabber.stop()
+        await stopPreview()
+        cameraPorts = nil
+        isLivePlaying = false
+        warmPorts = nil
+        warmUp = nil
     }
 
     // MARK: - Agent control
@@ -162,6 +304,8 @@ final class AppModel: ObservableObject {
             return
         }
         installAgentBinaries()
+        // Nest への接続を二重にしないよう、プレビューを止めてからエージェントに渡す。
+        await stopPreview()
         await perform("配信を開始しています") { agent in try agent.install() }
     }
 
@@ -257,7 +401,7 @@ final class AppModel: ObservableObject {
     }
 
     func openCameraPreview() {
-        NSWorkspace.shared.open(Go2RTC.webURL)
+        NSWorkspace.shared.open((cameraPorts ?? .agent).webURL)
     }
 
     func revealLogs() {

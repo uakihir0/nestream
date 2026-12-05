@@ -58,13 +58,23 @@ private struct CameraStage: View {
             .frame(maxWidth: .infinity)
             .frame(height: 380)
             .overlay {
-                if let snapshot = model.snapshot {
+                if model.previewMode == .live, model.cameraPorts != nil {
+                    ZStack {
+                        if !model.isLivePlaying { placeholder }
+                        if let ports = model.warmPorts {
+                            LiveVideoView(ports: ports, onPlaying: model.setLivePlaying, onLog: model.logLiveView)
+                                .id(ports.api)
+                                .opacity(model.isLivePlaying ? 1 : 0)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                } else if let snapshot = model.snapshot {
                     Image(nsImage: snapshot)
                         .resizable()
                         .scaledToFill()
                         .transition(.opacity)
                 } else {
-                    Placeholder(state: state, error: model.status?.lastError, isBusy: model.isBusy)
+                    placeholder
                 }
             }
             .overlay {
@@ -78,20 +88,57 @@ private struct CameraStage: View {
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
         .overlay(alignment: .topLeading) { StatusChip(state: state).padding(16) }
         .overlay(alignment: .topTrailing) {
-            if let date = model.snapshotDate {
-                SnapshotChip(date: date).padding(16)
+            if model.cameraPorts != nil {
+                PreviewModeMenu().padding(16)
             }
         }
         .overlay(alignment: .bottom) { ControlBar().padding(16) }
         .environment(\.colorScheme, .dark)
         .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
         .animation(.smooth, value: model.snapshot == nil)
-        .task(id: model.isEnabled) {
+        .animation(.smooth, value: model.isLivePlaying)
+        .task {
+            // 映像の取得元（エージェントかプレビュー）と更新方法の変化に毎秒追従する。
             while !Task.isCancelled {
-                await model.refreshSnapshot()
-                try? await Task.sleep(for: .seconds(10))
+                await model.updateCamera()
+                try? await Task.sleep(for: .seconds(1))
             }
+            // ウインドウを閉じたら、カメラ表示のために起動したものを止める。
+            await model.stopCamera()
         }
+    }
+
+    private var placeholder: some View {
+        Placeholder(
+            state: model.overall,
+            error: model.status?.lastError ?? model.previewError,
+            isBusy: model.isBusy,
+            isConnecting: model.cameraPorts != nil || model.previewError != nil
+        )
+    }
+}
+
+/// Chooses between live video and still frames every 1 or 5 seconds.
+private struct PreviewModeMenu: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Menu {
+            Picker("カメラ映像の更新", selection: $model.previewMode) {
+                ForEach(PreviewMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(model.previewMode.label, systemImage: model.previewMode == .live ? "video.fill" : "camera.aperture")
+                .font(.callout)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
+        .help("カメラ映像の更新方法を選ぶ")
     }
 }
 
@@ -99,6 +146,8 @@ private struct Placeholder: View {
     let state: OverallState
     let error: String?
     let isBusy: Bool
+    /// 停止中にプレビューでカメラへ接続している。
+    var isConnecting = false
 
     var body: some View {
         ZStack {
@@ -117,7 +166,7 @@ private struct Placeholder: View {
                 Image(systemName: symbol)
                     .font(.system(size: 44, weight: .light))
                     .foregroundStyle(.white.opacity(0.55))
-                    .symbolEffect(.pulse, options: .repeating, isActive: state.isActive && !isBusy)
+                    .symbolEffect(.pulse, options: .repeating, isActive: (state.isActive || isConnecting) && !isBusy)
                     .contentTransition(.symbolEffect(.replace))
                 Text(title)
                     .font(.title3.weight(.medium))
@@ -136,17 +185,19 @@ private struct Placeholder: View {
     private var showsError: Bool {
         switch state {
         case .recovering, .needsAttention: error != nil
+        case .stopped: isConnecting && error != nil
         default: false
         }
     }
 
     private var symbol: String {
         if showsError { return "exclamationmark.triangle" }
-        return state == .stopped ? "video.slash" : "video"
+        return state == .stopped && !isConnecting ? "video.slash" : "video"
     }
 
     private var title: String {
         switch state {
+        case .stopped where isConnecting: showsError ? "カメラに接続できません" : "カメラの映像を取得しています"
         case .stopped: "カメラは停止中です"
         case .recovering, .needsAttention, .notResponding: state.title
         default: "カメラの映像を取得しています"
@@ -154,7 +205,9 @@ private struct Placeholder: View {
     }
 
     private var message: String {
-        showsError ? error ?? state.detail : state.detail
+        if showsError { return error ?? state.detail }
+        if state == .stopped, isConnecting { return "高画質になるまで数秒かかります。配信はまだ始まっていません。" }
+        return state.detail
     }
 }
 
@@ -172,20 +225,6 @@ private struct StatusChip: View {
         .padding(.vertical, 8)
         .glassEffect(state == .live ? .regular.tint(.red.opacity(0.55)) : .regular, in: .capsule)
         .animation(.smooth, value: state)
-    }
-}
-
-private struct SnapshotChip: View {
-    let date: Date
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 5)) { _ in
-            Label(Formatters.relative(date), systemImage: "camera.aperture")
-                .font(.callout)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .glassEffect(.regular, in: .capsule)
-        }
     }
 }
 
@@ -223,6 +262,16 @@ private struct ControlBar: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
+                } else if model.isPreviewing {
+                    Button {
+                        model.openCameraPreview()
+                    } label: {
+                        Label("ライブ映像", systemImage: "web.camera")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .help("go2rtc のプレビューでライブ映像を開く")
                 }
 
                 Spacer()
@@ -399,6 +448,13 @@ private struct DetailsCard: View {
         }
     }
 
+    private var cameraDescription: String? {
+        if model.previewMode == .live {
+            return model.isLivePlaying ? "リアルタイムで表示中" : nil
+        }
+        return model.snapshotDate.map { "\(Formatters.relative($0))に取得（\(model.previewMode.label)）" }
+    }
+
     var body: some View {
         let state = model.overall
         let status = state.isActive ? model.status : nil
@@ -426,10 +482,10 @@ private struct DetailsCard: View {
                 "再接続",
                 status.map { "FFmpeg \($0.ffmpegRestarts) 回・go2rtc \($0.go2rtcRestarts) 回" } ?? "—",
                 symbol: "arrow.triangle.2.circlepath",
-                showsDivider: error != nil || model.snapshotDate != nil
+                showsDivider: error != nil || cameraDescription != nil
             )
-            if let date = model.snapshotDate {
-                InfoRow("カメラ映像", "\(Formatters.relative(date))に取得", symbol: "photo", showsDivider: error != nil)
+            if let cameraDescription {
+                InfoRow("カメラ映像", cameraDescription, symbol: "photo", showsDivider: error != nil)
             }
             if let (message, date) = error {
                 InfoRow(label: "最後のエラー", symbol: "exclamationmark.triangle", showsDivider: false) {
