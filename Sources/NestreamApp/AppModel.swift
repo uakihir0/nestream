@@ -84,6 +84,7 @@ final class AppModel: ObservableObject {
                 || config.youtube.privacy != savedConfig.youtube.privacy
                 || config.youtube.titleTemplate != savedConfig.youtube.titleTemplate
                 || config.youtube.description != savedConfig.youtube.description
+                || config.youtube.audioLanguage != savedConfig.youtube.audioLanguage
                 || config.notifications != savedConfig.notifications
         case .advanced: config.advanced != savedConfig.advanced
         case .dashboard, .logs: false

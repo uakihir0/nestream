@@ -195,6 +195,14 @@ private struct BroadcastSettings: View {
             }
             TextField("説明", text: $model.config.youtube.description, axis: .vertical)
                 .lineLimit(2...5)
+            Picker(selection: $model.config.youtube.audioLanguage) {
+                Text("日本語").tag("ja")
+                Text("英語").tag("en")
+                Text("指定しない").tag("")
+            } label: {
+                Text("音声の言語")
+                Text("YouTube の自動字幕に使われます")
+            }
         }
 
         Section {

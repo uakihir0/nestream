@@ -71,6 +71,8 @@ public struct NestreamConfig: Codable, Equatable, Sendable {
         public var privacy = PrivacyStatus.unlisted
         public var titleTemplate = defaultTitleTemplate
         public var description = defaultDescription
+        /// 動画の音声の言語 (BCP-47)。YouTube が自動字幕を作るのに使う。空なら設定しない。
+        public var audioLanguage = "ja"
 
         public init() {}
 
@@ -82,6 +84,7 @@ public struct NestreamConfig: Codable, Equatable, Sendable {
             privacy = try c.value(.privacy, default: .unlisted)
             titleTemplate = try c.value(.titleTemplate, default: Self.defaultTitleTemplate)
             description = try c.value(.description, default: Self.defaultDescription)
+            audioLanguage = try c.value(.audioLanguage, default: "ja")
         }
     }
 

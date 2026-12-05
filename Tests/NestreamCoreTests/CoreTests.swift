@@ -397,6 +397,7 @@ private actor FakeYouTube: YouTubeAPI {
         return "new"
     }
     func bindBroadcast(id: String, streamID: String) async throws { calls.append("bind \(id) \(streamID)") }
+    func setVideoLanguage(id: String, language: String) async throws { calls.append("language \(id) \(language)") }
     func broadcastLifecycle(id: String) async throws -> String? { broadcasts[id] }
     func transitionBroadcast(id: String, to status: String) async throws {
         calls.append("transition \(id) \(status)")
@@ -457,6 +458,7 @@ final class SupervisorTests: XCTestCase {
         let calls = await youtube.calls
         XCTAssertEqual(calls.first, "transition old complete")
         XCTAssertTrue(calls.contains("bind new stream"))
+        XCTAssertEqual(calls.last, "language new ja")
     }
 
     func testDeletesUnusedBroadcastOfPreviousSlot() async throws {

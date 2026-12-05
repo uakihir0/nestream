@@ -47,10 +47,13 @@ public protocol YouTubeAPI: Sendable {
     func deleteBroadcast(id: String) async throws
     /// Returns the ingest status and YouTube's health report, or `nil` when the stream no longer exists.
     func streamHealth(id: String) async throws -> StreamHealth?
+    /// Sets the spoken language of the broadcast's video, which YouTube needs for automatic captions.
+    func setVideoLanguage(id: String, language: String) async throws
 }
 
 extension YouTubeAPI {
     public func streamHealth(id: String) async throws -> StreamHealth? { nil }
+    public func setVideoLanguage(id: String, language: String) async throws {}
 }
 
 /// What YouTube reports about the ingested video (`liveStreams.status`).
@@ -153,7 +156,6 @@ public actor YouTubeClient: YouTubeAPI {
                     "enableDvr": true,
                     "recordFromStart": true,
                     "latencyPreference": "normal",
-                    "closedCaptionsType": "closedCaptionsDisabled",
                     "projection": "rectangular",
                     "monitorStream": ["enableMonitorStream": false],
                 ],
@@ -163,6 +165,26 @@ public actor YouTubeClient: YouTubeAPI {
             throw YouTubeError("YouTube returned an unexpected liveBroadcast response")
         }
         return id
+    }
+
+    public func setVideoLanguage(id: String, language: String) async throws {
+        // videos.update は snippet を丸ごと置き換えるので、今の内容を読んでから言語だけ変える。
+        guard let item = try await firstItem("videos", query: ["part": "snippet", "id": id]),
+              let current = item["snippet"] as? [String: Any]
+        else {
+            throw YouTubeError("YouTube の動画 \(id) が見つかりません")
+        }
+        var snippet: [String: Any] = [
+            "title": current["title"] as? String ?? "",
+            "description": current["description"] as? String ?? "",
+            "categoryId": current["categoryId"] as? String ?? "22",
+            "defaultLanguage": language,
+            "defaultAudioLanguage": language,
+        ]
+        if let tags = current["tags"] {
+            snippet["tags"] = tags
+        }
+        _ = try await request("PUT", "videos", query: ["part": "snippet"], body: ["id": id, "snippet": snippet])
     }
 
     public func bindBroadcast(id: String, streamID: String) async throws {

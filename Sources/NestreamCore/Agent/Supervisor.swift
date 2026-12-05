@@ -314,6 +314,16 @@ public actor Supervisor {
         state.broadcast = SavedBroadcast(id: id, slotKey: slot.key, slotEnd: slot.end)
         saveState()
         log.info("Created broadcast \(id) for \(slot.key)")
+        let language = config.youtube.audioLanguage.trimmed
+        if !language.isEmpty {
+            // 自動字幕のための設定なので、失敗しても配信は続ける。
+            do {
+                try await youtube.setVideoLanguage(id: id, language: language)
+                log.info("Set the audio language of \(id) to \(language)")
+            } catch {
+                log.warning("Could not set the audio language: \(error.localizedDescription)")
+            }
+        }
         return (id, "ready")
     }
 
